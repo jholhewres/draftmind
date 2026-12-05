@@ -60,14 +60,16 @@ func parse(raw []byte, qs map[string]Question) (Result, error) {
 		return Result{}, fmt.Errorf("decision: answer is not JSON: %w", err)
 	}
 	res := Result{Model: w.Model, Answers: make(map[string]Answer, len(qs)), Usage: parseUsage(w.Usage)}
+	// A rejected answer was still billed: its usage stays for the spend caps.
+	billed := Result{Model: w.Model, Usage: res.Usage}
 	for name, q := range qs {
 		rawA, ok := w.Answers[name]
 		if !ok {
-			return Result{}, fmt.Errorf("decision: no answer to %q", name)
+			return billed, fmt.Errorf("decision: no answer to %q", name)
 		}
 		a, err := parseAnswer(rawA, q)
 		if err != nil {
-			return Result{}, fmt.Errorf("decision: answer to %q: %w", name, err)
+			return billed, fmt.Errorf("decision: answer to %q: %w", name, err)
 		}
 		res.Answers[name] = a
 	}

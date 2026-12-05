@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/jholhewres/draftmind/api/internal/budget"
 )
 
 const testKey = "sk-or-test-key-not-real"
@@ -347,5 +349,21 @@ func TestDecisionClientKeepsALongNonASCIIErrorValidUTF8(t *testing.T) {
 	}
 	if e := log.all(); len(e) != 1 || !utf8.ValidString(e[0].Error) || !json.Valid(e[0].Answer) {
 		t.Fatalf("entry %+v, want valid UTF-8 text and JSON", e)
+	}
+}
+
+func TestARejectedAnswerStillChargesItsReportedCost(t *testing.T) {
+	c, _ := newClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"model": "typesafe/jev-1.13.0",
+			"answers": {"pick": {"type": "choice", "choice": "Pudge", "confidence": 0.6,
+				"probabilities": {"Juggernaut": 0.5, "Anti-Mage": 0.5}}},
+			"usage": {"input_tokens": 300, "output_tokens": 20, "cost": 0.4}}`))
+	})
+	ctx := budget.New().With(context.Background(), "ip:203.0.113.9", 1)
+	if _, err := c.Ask(ctx, pickRequest()); err == nil {
+		t.Fatal("an answer naming no option was accepted")
+	}
+	if spent, _, _ := budget.Used(ctx); spent != 0.4 {
+		t.Fatalf("spent %v after a rejected answer that cost 0.4, want 0.4", spent)
 	}
 }
