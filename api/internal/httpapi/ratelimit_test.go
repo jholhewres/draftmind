@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -139,5 +140,28 @@ func TestRateLimitKeysOnTheRealClientBehindATrustedProxy(t *testing.T) {
 	post("192.0.2.50", "198.51.100.77", "")
 	if code := post("192.0.2.50", "198.51.100.78", ""); code != http.StatusTooManyRequests {
 		t.Fatalf("a spoofed X-Real-IP from a direct client: %d, want 429", code)
+	}
+}
+
+func TestRateLimitCountsAnIPv6SlashSixtyFourAsOneClient(t *testing.T) {
+	clock := &fakeClock{time.Unix(1_800_000_000, 0)}
+	h := newLimiter(Limit{Burst: 2, Every: time.Minute}, clock.now).wrap(okHandler())
+	hit := func(h http.Handler, ip string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/x", nil)
+		req.RemoteAddr = net.JoinHostPort(ip, "51234")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	for i, ip := range []string{"2001:db8:1:2::1", "2001:db8:1:2::2"} {
+		if rec := hit(h, ip); rec.Code != http.StatusOK {
+			t.Fatalf("request %d: status %d", i+1, rec.Code)
+		}
+	}
+	if rec := hit(h, "2001:db8:1:2:ffff::3"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("a third address of the same /64: status %d, want 429", rec.Code)
+	}
+	if rec := hit(h, "2001:db8:1:3::1"); rec.Code != http.StatusOK {
+		t.Fatalf("another /64: status %d, want 200", rec.Code)
 	}
 }

@@ -51,10 +51,10 @@ func newLimiter(l Limit, now func() time.Time) *limiter {
 }
 
 // wrap refuses a client's request with 429 and Retry-After once its bucket
-// is empty.
+// is empty. An IPv6 client is its whole /64, as for the spend caps.
 func (l *limiter) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if wait := l.take(clientIP(r)); wait > 0 {
+		if wait := l.take(spenderOf(clientIP(r))); wait > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
 			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many requests; try again shortly"})
 			return
