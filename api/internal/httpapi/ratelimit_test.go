@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -163,5 +164,25 @@ func TestRateLimitCountsAnIPv6SlashSixtyFourAsOneClient(t *testing.T) {
 	}
 	if rec := hit(h, "2001:db8:1:3::1"); rec.Code != http.StatusOK {
 		t.Fatalf("another /64: status %d, want 200", rec.Code)
+	}
+}
+
+// One host holds a whole IPv6 /64, as the spend meter already assumes
+// (spenderOf): stepping through its addresses must not give it new buckets.
+func TestALimitedClientCannotDodgeItsBucketAcrossItsIPv6Prefix(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	l := newLimiter(Limit{Burst: 1, Every: time.Hour}, func() time.Time { return now })
+	served := 0
+	h := l.wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { served++ }))
+	for i := 1; i <= 100; i++ {
+		r := httptest.NewRequest(http.MethodPost, "/api/auth/register", nil)
+		r.RemoteAddr = fmt.Sprintf("[2001:db8::%x]:40000", i)
+		h.ServeHTTP(httptest.NewRecorder(), r)
+	}
+	if served > 1 {
+		t.Fatalf("%d of 100 requests from one /64 were served, want at most the burst of 1", served)
+	}
+	if n := l.clients(); n > 1 {
+		t.Fatalf("%d buckets for one /64, want 1", n)
 	}
 }
