@@ -8,10 +8,22 @@ import (
 	"github.com/jholhewres/draftmind/api/internal/budget"
 )
 
+// DefaultGlobalBudgetUSD caps the whole server's model spend per day, so
+// many clients each under their own cap cannot run up an unbounded bill.
+const DefaultGlobalBudgetUSD = 20
+
 // WithBudget caps model spend per match session and per client (a signed-in
-// account, else the client's IP); 0 leaves that cap off.
+// account, else the client's IP), and the server's at DefaultGlobalBudgetUSD;
+// 0 leaves that cap off.
 func (s *Server) WithBudget(sessionUSD, clientUSD float64) *Server {
 	s.meter, s.sessionBudget, s.clientBudget = budget.New(), sessionUSD, clientUSD
+	s.globalBudget = DefaultGlobalBudgetUSD
+	return s
+}
+
+// WithGlobalBudget sets the server-wide daily cap of WithBudget; 0 is off.
+func (s *Server) WithGlobalBudget(usd float64) *Server {
+	s.globalBudget = usd
 	return s
 }
 
@@ -33,6 +45,7 @@ func (s *Server) metered(next http.Handler) http.Handler {
 		if u := s.userID(r); u != nil {
 			ctx = s.meter.With(ctx, "user:"+strconv.FormatInt(*u, 10), s.clientBudget)
 		}
+		ctx = s.meter.With(ctx, "global", s.globalBudget)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

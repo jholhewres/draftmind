@@ -40,6 +40,7 @@ type Config struct {
 	TrustedProxies    []netip.Addr // TRUSTED_PROXY: proxies whose X-Real-IP / X-Forwarded-For is believed
 	SessionBudgetUSD  float64      // MODEL_BUDGET_SESSION_USD: model spend per match session per day; 0 is off
 	ClientBudgetUSD   float64      // MODEL_BUDGET_CLIENT_USD: model spend per client (account or IP) per day; 0 is off
+	GlobalBudgetUSD   float64      // MODEL_BUDGET_GLOBAL_USD: model spend of the whole server per day; 0 is off
 }
 
 // Load reads the environment, applying defaults where a value is optional.
@@ -107,7 +108,8 @@ func load(getenv func(string) string) (Config, error) {
 	for _, f := range []struct {
 		key, def string
 		dst      *float64
-	}{{"MODEL_BUDGET_SESSION_USD", "0.25", &c.SessionBudgetUSD}, {"MODEL_BUDGET_CLIENT_USD", "1", &c.ClientBudgetUSD}} {
+	}{{"MODEL_BUDGET_SESSION_USD", "0.25", &c.SessionBudgetUSD}, {"MODEL_BUDGET_CLIENT_USD", "1", &c.ClientBudgetUSD},
+		{"MODEL_BUDGET_GLOBAL_USD", "20", &c.GlobalBudgetUSD}} {
 		v, err := strconv.ParseFloat(get(f.key, f.def), 64)
 		if err != nil || v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
 			return c, fmt.Errorf("%s must be a number of USD, 0 or more", f.key)
@@ -128,6 +130,6 @@ func load(getenv func(string) string) (Config, error) {
 
 // String describes the config without secrets.
 func (c Config) String() string {
-	return fmt.Sprintf("addr=%s public_url=%s decision_model=%s openrouter_key_set=%t smtp_set=%t sync_schedule=%t web_dir=%q trusted_proxies=%v budget_session_usd=%v budget_client_usd=%v",
-		c.HTTPAddr, c.PublicURL, c.DecisionModel, c.OpenRouterAPIKey != "", c.SMTPHost != "", c.SyncSchedule, c.WebDir, c.TrustedProxies, c.SessionBudgetUSD, c.ClientBudgetUSD)
+	return fmt.Sprintf("addr=%s public_url=%s decision_model=%s openrouter_key_set=%t smtp_set=%t sync_schedule=%t web_dir=%q trusted_proxies=%v budget_session_usd=%v budget_client_usd=%v budget_global_usd=%v",
+		c.HTTPAddr, c.PublicURL, c.DecisionModel, c.OpenRouterAPIKey != "", c.SMTPHost != "", c.SyncSchedule, c.WebDir, c.TrustedProxies, c.SessionBudgetUSD, c.ClientBudgetUSD, c.GlobalBudgetUSD)
 }

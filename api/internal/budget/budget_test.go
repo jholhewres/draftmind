@@ -73,3 +73,17 @@ func TestAFullMeterRefusesNewSpendersInsteadOfGrowing(t *testing.T) {
 		t.Fatalf("%d spenders, want at most %d", len(m.spent), maxSpenders)
 	}
 }
+
+func TestSpendersThatNeverSpentDoNotFillTheMeter(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	m := New()
+	m.now = func() time.Time { return now }
+	for i := range maxSpenders {
+		if err := Check(m.With(context.Background(), "match:"+strconv.Itoa(i), 0.25)); err != nil {
+			t.Fatalf("spender %d: %v", i, err)
+		}
+	}
+	if err := Check(m.With(context.Background(), "ip:203.0.113.9", 1)); err != nil {
+		t.Fatalf("a new client after %d checks that spent nothing: %v, want a model call", maxSpenders, err)
+	}
+}
