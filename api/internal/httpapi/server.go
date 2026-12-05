@@ -82,8 +82,9 @@ type Server struct {
 	now                     func() time.Time
 	reads                   chan struct{} // a slot per photo read running
 
-	meter                       *budget.Meter // model spend per session and client; nil: uncapped
+	meter                       *budget.Meter // model spend per session, client and server; nil: uncapped
 	sessionBudget, clientBudget float64
+	globalBudget                float64
 }
 
 // New builds the server.

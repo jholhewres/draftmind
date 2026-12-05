@@ -65,6 +65,19 @@ func (m *Meter) With(ctx context.Context, id string, capUSD float64) context.Con
 	return context.WithValue(ctx, key{}, tabs{m, list})
 }
 
+// sweep drops finished windows, at most once a minute, once the meter is full.
+func (m *Meter) sweep(now time.Time) {
+	if len(m.spent) < maxSpenders || now.Sub(m.swept) < time.Minute {
+		return
+	}
+	m.swept = now
+	for k, v := range m.spent {
+		if now.Sub(v.since) >= Window {
+			delete(m.spent, k)
+		}
+	}
+}
+
 // get is the spender's live window, opened when missing or over; nil when
 // the meter is full of live windows, which counts as over the cap.
 func (m *Meter) get(id string) *spend {
@@ -73,20 +86,30 @@ func (m *Meter) get(id string) *spend {
 	if s != nil && now.Sub(s.since) < Window {
 		return s
 	}
-	if s == nil && len(m.spent) >= maxSpenders && now.Sub(m.swept) >= time.Minute {
-		m.swept = now
-		for k, v := range m.spent {
-			if now.Sub(v.since) >= Window {
-				delete(m.spent, k)
-			}
+	if s == nil {
+		m.sweep(now)
+		if len(m.spent) >= maxSpenders {
+			return nil // fail open to the code: no model call for a spender we cannot count
 		}
-	}
-	if s == nil && len(m.spent) >= maxSpenders {
-		return nil // fail open to the code: no model call for a spender we cannot count
 	}
 	s = &spend{since: now}
 	m.spent[id] = s
 	return s
+}
+
+// spentOf is id's spend in its live window without opening one, so a
+// spender that never spends takes no room; ok is false when id has no
+// window and the meter has no room left to count it.
+func (m *Meter) spentOf(id string) (micros int64, ok bool) {
+	now := m.now()
+	if s := m.spent[id]; s != nil {
+		if now.Sub(s.since) < Window {
+			return s.micros, true
+		}
+		return 0, true // its slot is reused when it spends
+	}
+	m.sweep(now)
+	return 0, len(m.spent) < maxSpenders
 }
 
 // Check says whether a model call may run on ctx: every spender is under its cap.
@@ -98,7 +121,7 @@ func Check(ctx context.Context) error {
 	t.m.mu.Lock()
 	defer t.m.mu.Unlock()
 	for _, tb := range t.list {
-		if s := t.m.get(tb.id); s == nil || s.micros >= tb.capMicros {
+		if spent, ok := t.m.spentOf(tb.id); !ok || spent >= tb.capMicros {
 			return ErrOverCap
 		}
 	}
@@ -130,9 +153,9 @@ func Used(ctx context.Context) (spent, capUSD float64, ok bool) {
 	t.m.mu.Lock()
 	defer t.m.mu.Unlock()
 	tb := t.list[0]
-	s := t.m.get(tb.id)
-	if s == nil {
-		return float64(tb.capMicros) / 1e6, float64(tb.capMicros) / 1e6, true
+	used, room := t.m.spentOf(tb.id)
+	if !room {
+		used = tb.capMicros
 	}
-	return float64(s.micros) / 1e6, float64(tb.capMicros) / 1e6, true
+	return float64(used) / 1e6, float64(tb.capMicros) / 1e6, true
 }

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +57,9 @@ func TestPastTheSpendCapModelCallsStopAndTheCodeAnswers(t *testing.T) {
 	})
 	now := srv.now()
 	srv.now = func() time.Time { return now }
-	h := srv.WithDecider(jev).WithLive(match.NewLive(jev)).WithBudget(0.25, 0.30).Handler()
+	// The client's $0.40 covers the match start's build question (billed
+	// though this fake answers it wrong) and three ticks.
+	h := srv.WithDecider(jev).WithLive(match.NewLive(jev)).WithBudget(0.25, 0.40).Handler()
 	id := startTestMatch(t, h)
 
 	// Ticks of $0.10 each until the session's $0.25 cap is passed.
@@ -104,4 +108,68 @@ func TestAnIPv6ClientIsOneSpenderAcrossItsSlash64(t *testing.T) {
 			t.Errorf("spenderOf(%q) = %q, want %q", in, got, want)
 		}
 	}
+}
+
+func TestModelSpendStopsAtTheServerWideCapAcrossManyClients(t *testing.T) {
+	srv, pool := buildPatchesPool(t)
+	calls := 0
+	jev := jevOn(t, pool, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var req struct {
+			Questions map[string]struct {
+				Criteria map[string]any `json:"criteria"`
+			} `json:"questions"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		probs := map[string]float64{}
+		for k := range req.Questions["event"].Criteria {
+			probs[k] = 0
+		}
+		probs["silent"] = 1
+		answer, _ := json.Marshal(map[string]any{"model": "typesafe/jev-1.13.0",
+			"answers": map[string]any{"event": map[string]any{"type": "choice", "choice": "silent", "confidence": 0.9, "probabilities": probs}},
+			"usage":   map[string]any{"input_tokens": 500, "output_tokens": 10, "cost": 1.0}})
+		_, _ = w.Write(answer)
+	})
+	now := srv.now()
+	srv.now = func() time.Time { return now }
+	// Production's per-session and per-client caps; each call costs $1.
+	h := srv.WithDecider(jev).WithLive(match.NewLive(jev)).WithBudget(0.25, 1).Handler()
+	const clients = 60
+	for i := range clients {
+		ip := "198.18." + strconv.Itoa(i/250) + "." + strconv.Itoa(i%250+1)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/match", strings.NewReader(`{"hero":1,"role":2,"enemies":[2]}`))
+		req.RemoteAddr = net.JoinHostPort(ip, "40000")
+		h.ServeHTTP(rec, req)
+		var s match.Session
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &s) != nil {
+			t.Fatalf("client %d start: %d %s", i, rec.Code, rec.Body)
+		}
+		code, _ := liveTickFrom(t, h, s.ID, ip)
+		if code != http.StatusOK {
+			t.Fatalf("client %d tick: %d", i, code)
+		}
+	}
+	// The default server-wide cap is $20 a day; one call may cross it.
+	if spent := float64(calls); spent > 21 {
+		t.Fatalf("%d clients spent $%.0f in model calls, want the server-wide cap ($20) to stop them", clients, spent)
+	}
+}
+
+func liveTickFrom(t *testing.T, h http.Handler, id, ip string) (int, liveResponse) {
+	t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	part, _ := mw.CreateFormFile("image", "frame.jpg")
+	_, _ = part.Write(jpegOf(t, 320, 180))
+	_ = mw.Close()
+	req := httptest.NewRequest(http.MethodPost, "/api/match/"+id+"/live", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.RemoteAddr = net.JoinHostPort(ip, "40000")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var out liveResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec.Code, out
 }
