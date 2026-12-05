@@ -87,3 +87,23 @@ func TestSpendersThatNeverSpentDoNotFillTheMeter(t *testing.T) {
 		t.Fatalf("a new client after %d checks that spent nothing: %v, want a model call", maxSpenders, err)
 	}
 }
+
+// One client over its cap keeps opening match sessions and posting to them.
+// Each refused call must not take a slot of the meter every other client shares.
+func TestACappedClientCannotFillTheMeterForEveryoneElse(t *testing.T) {
+	m := New()
+	whole := 1.0
+	attacker := func(session string) context.Context {
+		// The order metered builds: the session's tab first, then the client's.
+		ctx := m.With(context.Background(), "match:"+session, 0.25)
+		return m.With(ctx, "ip:198.51.100.7", 1)
+	}
+	Add(attacker("first"), &whole) // the address spends its whole cap once
+	for i := range maxSpenders {
+		_ = Check(attacker(strconv.Itoa(i))) // refused: the address is over its cap
+	}
+	honest := m.With(m.With(context.Background(), "match:honest", 0.25), "ip:192.0.2.1", 1)
+	if err := Check(honest); err != nil {
+		t.Fatalf("a new client after a capped one opened %d sessions: %v (meter holds %d spenders)", maxSpenders, err, len(m.spent))
+	}
+}
