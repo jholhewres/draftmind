@@ -9,8 +9,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/jholhewres/draftmind/api/internal/catalog"
 )
 
 func pngBytes(t *testing.T, c color.RGBA) []byte {
@@ -54,5 +57,39 @@ func TestPortraitsFailOnAMissingImage(t *testing.T) {
 	defer srv.Close()
 	if err := NewPortraits(t.TempDir(), srv.URL, srv.Client()).Load(context.Background(), testHeroes); err == nil {
 		t.Fatal("no error for a 404 portrait")
+	}
+}
+
+// A hero image path comes from the synced upstream data. Whatever it holds,
+// the portrait fetch must stay on the image CDN's host.
+func TestPortraitFetchStaysOnTheCDNHostWhateverTheImagePath(t *testing.T) {
+	var hits atomic.Int32
+	body := pngBytes(t, color.RGBA{10, 10, 10, 255})
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write(body)
+	}))
+	defer other.Close()
+	host := strings.TrimPrefix(other.URL, "http://")
+	// '@' turns the CDN's host into a user name and the path's head into the host.
+	for _, img := range []string{"@" + host + "/x.png", "//" + host + "/x.png", "http://" + host + "/x.png"} {
+		heroes := []catalog.Hero{{ID: 1, Slug: "x", Name: "X", Img: img}}
+		_ = NewPortraits(t.TempDir(), "http://cdn.test", other.Client()).Load(context.Background(), heroes)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("the portrait fetch reached another host %d time(s)", n)
+	}
+}
+
+func TestAnOversizedPortraitIsRefusedBeforeItIsDecoded(t *testing.T) {
+	var b bytes.Buffer
+	if err := png.Encode(&b, solid(maxPortraitSide+1, 8, color.RGBA{1, 2, 3, 255})); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(b.Bytes()) }))
+	defer srv.Close()
+	err := NewPortraits(t.TempDir(), srv.URL, srv.Client()).Load(context.Background(), []catalog.Hero{{ID: 1, Slug: "x", Name: "X", Img: "/x.png"}})
+	if err == nil || !strings.Contains(err.Error(), "px") {
+		t.Fatalf("an oversized portrait: %v, want it refused", err)
 	}
 }

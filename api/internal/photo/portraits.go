@@ -9,9 +9,11 @@ import (
 	"image/png"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/jholhewres/draftmind/api/internal/catalog"
@@ -105,6 +107,9 @@ func (p *Portraits) byID(ctx context.Context, heroes []catalog.Hero) (map[int]*p
 // maxPortrait bounds a portrait download; the CDN's are about 60 KB.
 const maxPortrait = 2 << 20
 
+// maxPortraitSide bounds a portrait's decoded size; the CDN's are 256 px wide.
+const maxPortraitSide = 1024
+
 func (p *Portraits) load(ctx context.Context, h catalog.Hero) (*portrait, error) {
 	name := path.Base(h.Img)
 	if name == "." || name == "/" || name == "" {
@@ -124,6 +129,14 @@ func (p *Portraits) load(ctx context.Context, h catalog.Hero) (*portrait, error)
 			return nil, fmt.Errorf("%s: %w", h.Name, err)
 		}
 	}
+	// The bytes come from upstream data: bound the size before decoding.
+	cfg, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", h.Name, err)
+	}
+	if cfg.Width > maxPortraitSide || cfg.Height > maxPortraitSide {
+		return nil, fmt.Errorf("%s: portrait is %dx%d, over %d px", h.Name, cfg.Width, cfg.Height, maxPortraitSide)
+	}
 	img, err := png.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", h.Name, err)
@@ -136,7 +149,11 @@ func (p *Portraits) load(ctx context.Context, h catalog.Hero) (*portrait, error)
 }
 
 func (p *Portraits) fetch(ctx context.Context, imgPath string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.base+imgPath, nil)
+	u, err := p.portraitURL(imgPath)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -149,4 +166,19 @@ func (p *Portraits) fetch(ctx context.Context, imgPath string) ([]byte, error) {
 		return nil, fmt.Errorf("GET %s: HTTP %d", imgPath, resp.StatusCode)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, maxPortrait))
+}
+
+// portraitURL is imgPath on the CDN. The path comes from upstream data, so
+// one that is not a plain absolute path, or that would reach another host
+// ("@host/x.png" makes the CDN's name a user name), is refused.
+func (p *Portraits) portraitURL(imgPath string) (string, error) {
+	base, err := url.Parse(p.base)
+	if err != nil {
+		return "", err
+	}
+	u, err := url.Parse(p.base + imgPath)
+	if err != nil || !strings.HasPrefix(imgPath, "/") || strings.HasPrefix(imgPath, "//") || u.User != nil || u.Host != base.Host {
+		return "", fmt.Errorf("image path %q is not a path on %s", imgPath, base.Host)
+	}
+	return u.String(), nil
 }
