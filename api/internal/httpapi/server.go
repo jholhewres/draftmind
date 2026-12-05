@@ -189,7 +189,17 @@ func (s *Server) Handler() http.Handler {
 	if s.webDir != "" {
 		mux.Handle("GET /", s.web())
 	}
-	return securityHeaders(s.realIP(mux))
+	return securityHeaders(s.realIP(crossOriginProtection().Handler(mux)))
+}
+
+// crossOriginProtection refuses state-changing requests a browser sends from
+// another origin, a sibling subdomain included, so a page elsewhere cannot
+// drive the API with the visitor's cookie. The game posts GSI from outside
+// any browser.
+func crossOriginProtection() *http.CrossOriginProtection {
+	c := http.NewCrossOriginProtection()
+	c.AddInsecureBypassPattern("POST /api/gsi")
+	return c
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
